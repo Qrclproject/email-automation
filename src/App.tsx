@@ -20,6 +20,10 @@ import CheckInList from './pages/CheckIn/CheckInList';
 import Login from './pages/Auth/Login';
 import RequestAccess from './pages/Auth/RequestAccess';
 
+// Legal Pages (NEW IMPORTS)
+import PrivacyPolicy from './pages/PrivacyPolicy';
+import Terms from './pages/Terms';
+
 function App() {
   return (
     <Router>
@@ -27,6 +31,10 @@ function App() {
         {/* Public Routes */}
         <Route path="/login" element={<Login />} />
         <Route path="/signup" element={<RequestAccess />} />
+        
+        {/* Legal Pages for Google OAuth Verification (NEW ROUTES) */}
+        <Route path="/privacy" element={<PrivacyPolicy />} />
+        <Route path="/terms" element={<Terms />} />
 
         {/* Protected App Routes */}
         <Route element={<ProtectedRoute />}>
