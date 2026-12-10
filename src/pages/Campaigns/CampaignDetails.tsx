@@ -1,8 +1,8 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { 
-  ArrowLeft, Download, Pause, Search, Loader2, AlertCircle, 
-  RefreshCw, UserPlus, RotateCcw, Image as ImageIcon, Play, FileArchive 
+  ArrowLeft, Download, Search, Loader2, AlertCircle, 
+  RefreshCw, UserPlus, RotateCcw, Image as ImageIcon, FileArchive, Send 
 } from 'lucide-react';
 import { api } from '../../services/api';
 import AddRecipientsModal from '../../components/campaign/AddRecipientsModal';
@@ -17,6 +17,7 @@ export default function CampaignDetails() {
   const [loading, setLoading] = useState(true);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [retryingEmail, setRetryingEmail] = useState<string | null>(null);
+  const [sendingEmail, setSendingEmail] = useState<string | null>(null); // <-- ADDED
   const [isDownloadingZip, setIsDownloadingZip] = useState(false);
 
   const fetchCampaign = async () => {
@@ -34,13 +35,13 @@ export default function CampaignDetails() {
     fetchCampaign();
     
     const interval = setInterval(() => {
-      if ((campaign && (campaign.status === 'Sending' || campaign.status === 'Scheduled')) || isAddModalOpen || retryingEmail) {
+      if ((campaign && (campaign.status === 'Sending' || campaign.status === 'Scheduled')) || isAddModalOpen || retryingEmail || sendingEmail) {
         fetchCampaign();
       }
     }, 5000);
 
     return () => clearInterval(interval);
-  }, [id, campaign?.status, isAddModalOpen, retryingEmail]);
+  }, [id, campaign?.status, isAddModalOpen, retryingEmail, sendingEmail]);
 
   const handleResetCheckIn = async (email: string) => {
     if (!window.confirm(`Are you sure you want to reset the QR code for ${email}? This will allow them to check-in again.`)) return;
@@ -60,6 +61,22 @@ export default function CampaignDetails() {
     } catch (err: any) {
       alert(err.response?.data?.message || 'Failed to retry email');
       setRetryingEmail(null);
+    }
+  };
+
+  // --- ADDED: Send Now Handler ---
+  const handleSendNow = async (email: string) => {
+    setSendingEmail(email);
+    try {
+      const res = await api.post(`/campaigns/${id}/send-manual`, { email });
+      if (res.data.campaign) {
+        setCampaign(res.data.campaign);
+      }
+    } catch (err: any) {
+      alert(err.response?.data?.message || 'Failed to send email');
+      fetchCampaign();
+    } finally {
+      setSendingEmail(null);
     }
   };
 
@@ -106,7 +123,6 @@ export default function CampaignDetails() {
   const pendingCount = totalCount - sentCount - failedCount;
   const hasImages = recipients.some((r: any) => !!getRecipientImage(r));
 
-  // --- EXPORT CSV/EXCEL (Includes Image URLs) ---
   const handleExport = () => {
     const headers = ['Name', 'Email', 'Status', 'Checked In', 'Check-in Time', 'Error', 'Sent At', 'Image URL'];
     
@@ -130,7 +146,6 @@ export default function CampaignDetails() {
     link.click();
   };
 
-  // --- DOWNLOAD ALL IMAGES AS ZIP ---
   const handleDownloadImages = async () => {
     const recipientsWithImages = recipients.filter((r: any) => !!getRecipientImage(r));
     
@@ -142,7 +157,6 @@ export default function CampaignDetails() {
     const zip = new JSZip();
 
     try {
-      // Fetch all images and add to zip
       const promises = recipientsWithImages.map(async (r: any, index: number) => {
         const imageUrl = getRecipientImage(r);
         if (!imageUrl) return;
@@ -156,7 +170,6 @@ export default function CampaignDetails() {
           const email = r.data?.email || r.data?.['Email Address'] || `attendee_${index}`;
           const safeEmail = email.replace(/[^a-z0-9]/gi, '_').toLowerCase();
           
-          // Format: name_email.png
           zip.file(`${name}_${safeEmail}.png`, blob);
         } catch (err) {
           console.error(`Failed to fetch image for ${getRecipientName(r.data)}`, err);
@@ -363,18 +376,27 @@ export default function CampaignDetails() {
 
                       <td className="px-6 py-4 text-right">
                         {(isPending || isFailed) && (
-                          <button 
-                            onClick={() => handleRetry(email)}
-                            disabled={retryingEmail === email}
-                            className="px-3 py-1.5 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-200 dark:hover:bg-gray-600 flex items-center gap-1.5 ml-auto transition-colors disabled:opacity-50"
-                          >
-                            {retryingEmail === email ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <Play className="w-3 h-3" />
-                            )}
-                            Retry
-                          </button>
+                          <div className="flex items-center justify-end gap-2">
+                            <button 
+                              onClick={() => handleRetry(email)}
+                              disabled={retryingEmail === email || sendingEmail === email}
+                              className="px-3 py-1.5 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-lg text-xs font-semibold hover:bg-gray-200 dark:hover:bg-gray-600 flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                              title="Add to back of queue"
+                            >
+                              {retryingEmail === email ? <Loader2 className="w-3 h-3 animate-spin" /> : <RotateCcw className="w-3 h-3" />}
+                              Queue
+                            </button>
+
+                            <button 
+                              onClick={() => handleSendNow(email)}
+                              disabled={retryingEmail === email || sendingEmail === email}
+                              className="px-3 py-1.5 bg-[#FFA45C] text-[#2b1500] rounded-lg text-xs font-bold hover:bg-orange-400 flex items-center gap-1.5 transition-colors disabled:opacity-50 shadow-sm"
+                              title="Force send immediately"
+                            >
+                              {sendingEmail === email ? <Loader2 className="w-3 h-3 animate-spin" /> : <Send className="w-3 h-3" />}
+                              Send Now
+                            </button>
+                          </div>
                         )}
                       </td>
 
