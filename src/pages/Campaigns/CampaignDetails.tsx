@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { 
   ArrowLeft, Download, Search, Loader2, AlertCircle, 
-  RefreshCw, UserPlus, RotateCcw, Image as ImageIcon, FileArchive, Send, Filter 
+  RefreshCw, UserPlus, RotateCcw, Image as ImageIcon, FileArchive, Send, Filter, X 
 } from 'lucide-react';
 import { api } from '../../services/api';
 import AddRecipientsModal from '../../components/campaign/AddRecipientsModal';
@@ -13,13 +13,17 @@ export default function CampaignDetails() {
   const { id } = useParams();
   const navigate = useNavigate();
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState('All'); // <-- ADDED FILTER STATE
+  const [statusFilter, setStatusFilter] = useState('All');
   const [campaign, setCampaign] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [retryingEmail, setRetryingEmail] = useState<string | null>(null);
   const [sendingEmail, setSendingEmail] = useState<string | null>(null);
   const [isDownloadingZip, setIsDownloadingZip] = useState(false);
+  
+  // Bulk Selection States
+  const [selectedEmails, setSelectedEmails] = useState<string[]>([]);
+  const [isBulkProcessing, setIsBulkProcessing] = useState(false);
 
   const fetchCampaign = async () => {
     try {
@@ -36,17 +40,21 @@ export default function CampaignDetails() {
     fetchCampaign();
     
     const interval = setInterval(() => {
-      if ((campaign && (campaign.status === 'Sending' || campaign.status === 'Scheduled')) || isAddModalOpen || retryingEmail || sendingEmail) {
+      if ((campaign && (campaign.status === 'Sending' || campaign.status === 'Scheduled')) || isAddModalOpen || retryingEmail || sendingEmail || isBulkProcessing) {
         fetchCampaign();
       }
     }, 5000);
 
     return () => clearInterval(interval);
-  }, [id, campaign?.status, isAddModalOpen, retryingEmail, sendingEmail]);
+  }, [id, campaign?.status, isAddModalOpen, retryingEmail, sendingEmail, isBulkProcessing]);
+
+  // Clear selection when filter/search changes
+  useEffect(() => {
+    setSelectedEmails([]);
+  }, [searchTerm, statusFilter]);
 
   const handleResetCheckIn = async (email: string) => {
     if (!window.confirm(`Are you sure you want to reset the QR code for ${email}? This will allow them to check-in again.`)) return;
-    
     try {
       await api.post(`/campaigns/${id}/reset-checkin`, { email });
       fetchCampaign(); 
@@ -69,14 +77,41 @@ export default function CampaignDetails() {
     setSendingEmail(email);
     try {
       const res = await api.post(`/campaigns/${id}/send-manual`, { email });
-      if (res.data.campaign) {
-        setCampaign(res.data.campaign);
-      }
+      if (res.data.campaign) setCampaign(res.data.campaign);
     } catch (err: any) {
       alert(err.response?.data?.message || 'Failed to send email');
       fetchCampaign();
     } finally {
       setSendingEmail(null);
+    }
+  };
+
+  // --- BULK ACTIONS ---
+  const handleBulkSendNow = async () => {
+    if (selectedEmails.length === 0) return;
+    setIsBulkProcessing(true);
+    try {
+      await api.post(`/campaigns/${id}/bulk-send-manual`, { emails: selectedEmails });
+      setSelectedEmails([]); // Clear selection
+      fetchCampaign(); // Refresh data
+    } catch (err: any) {
+      alert(err.response?.data?.message || 'Failed to send bulk emails');
+    } finally {
+      setIsBulkProcessing(false);
+    }
+  };
+
+  const handleBulkQueue = async () => {
+    if (selectedEmails.length === 0) return;
+    setIsBulkProcessing(true);
+    try {
+      await api.post(`/campaigns/${id}/bulk-retry`, { emails: selectedEmails });
+      setSelectedEmails([]); 
+      fetchCampaign(); 
+    } catch (err: any) {
+      alert(err.response?.data?.message || 'Failed to queue bulk emails');
+    } finally {
+      setIsBulkProcessing(false);
     }
   };
 
@@ -111,7 +146,6 @@ export default function CampaignDetails() {
     return null;
   };
 
-  // --- UPDATED FILTER LOGIC ---
   const filteredRecipients = recipients.filter((r: any) => {
     const name = String(getRecipientName(r.data)).toLowerCase();
     const email = String(r.data?.email || r.data?.['Email Address'] || r.data?.['Email'] || '').toLowerCase();
@@ -129,16 +163,34 @@ export default function CampaignDetails() {
     if (statusFilter === 'Checked In') return r.checkedIn === true;
     if (statusFilter === 'Not Checked In') return r.checkedIn !== true;
 
-    return true; // 'All'
+    return true;
   });
 
   const totalCount = recipients.length;
-  const sentCount = campaign.sentCount || 0;
-  const failedCount = campaign.failedCount || 0;
-  const pendingCount = totalCount - sentCount - failedCount;
-  const hasImages = filteredRecipients.some((r: any) => !!getRecipientImage(r)); // Only show ZIP button if filtered list has images
+  const sentCount = recipients.filter((r: any) => r.status === 'Sent' || r.status === 'Delivered').length;
+  const failedCount = recipients.filter((r: any) => r.status === 'Failed').length;
+  const pendingCount = recipients.filter((r: any) => r.status === 'Pending' || !r.status).length;
+  const hasImages = filteredRecipients.some((r: any) => !!getRecipientImage(r));
 
-  // --- UPDATED EXPORT (Uses filteredRecipients) ---
+  // --- BULK SELECTION HELPERS ---
+  // Only allow selecting Pending or Failed items
+  const selectableRecipients = filteredRecipients.filter((r: any) => r.status === 'Pending' || r.status === 'Failed' || !r.status);
+  
+  const toggleSelectAll = () => {
+    if (selectedEmails.length === selectableRecipients.length && selectableRecipients.length > 0) {
+      setSelectedEmails([]);
+    } else {
+      setSelectedEmails(selectableRecipients.map((r: any) => r.data?.email || r.data?.['Email Address'] || r.data?.['Email'] || ''));
+    }
+  };
+
+  const toggleSelect = (email: string) => {
+    setSelectedEmails(prev => 
+      prev.includes(email) ? prev.filter(e => e !== email) : [...prev, email]
+    );
+  };
+  // -------------------------------
+
   const handleExport = () => {
     const headers = ['Name', 'Email', 'Status', 'Checked In', 'Check-in Time', 'Error', 'Sent At', 'Image URL'];
     
@@ -162,7 +214,6 @@ export default function CampaignDetails() {
     link.click();
   };
 
-  // --- UPDATED DOWNLOAD IMAGES (Uses filteredRecipients) ---
   const handleDownloadImages = async () => {
     const recipientsWithImages = filteredRecipients.filter((r: any) => !!getRecipientImage(r));
     
@@ -206,7 +257,7 @@ export default function CampaignDetails() {
   };
 
   return (
-    <div className="max-w-7xl mx-auto">
+    <div className="max-w-7xl mx-auto pb-24 relative"> {/* Added pb-24 for floating bar spacing */}
       <button onClick={() => navigate('/campaigns')} className="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white mb-6 transition-colors">
         <ArrowLeft className="w-4 h-4" /> Back to Campaigns
       </button>
@@ -282,12 +333,10 @@ export default function CampaignDetails() {
         </div>
       </div>
 
-      {/* --- UPDATED HEADER WITH FILTER & SEARCH --- */}
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-4 gap-4">
         <h2 className="text-lg font-bold text-gray-900 dark:text-white">Recipient Log & Check-in</h2>
         
         <div className="flex flex-col sm:flex-row w-full md:w-auto items-center gap-3">
-          {/* Status Filter Dropdown */}
           <div className="relative w-full sm:w-40">
             <Filter className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
             <select
@@ -304,7 +353,6 @@ export default function CampaignDetails() {
             </select>
           </div>
 
-          {/* Search Bar */}
           <div className="relative w-full sm:w-64">
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
             <input 
@@ -323,19 +371,30 @@ export default function CampaignDetails() {
           <table className="w-full text-left text-sm min-w-[1100px]">
             <thead className="bg-gray-50 dark:bg-gray-900/50 border-b border-gray-200 dark:border-gray-700">
               <tr>
-                <th className="px-6 py-4 font-medium text-gray-500 dark:text-gray-400 w-16">Image</th>
-                <th className="px-6 py-4 font-medium text-gray-500 dark:text-gray-400">Name</th>
-                <th className="px-6 py-4 font-medium text-gray-500 dark:text-gray-400">Email</th>
-                <th className="px-6 py-4 font-medium text-gray-500 dark:text-gray-400">Email Status</th>
-                <th className="px-6 py-4 font-medium text-gray-500 dark:text-gray-400">Check-in Status</th>
-                <th className="px-6 py-4 font-medium text-gray-500 dark:text-gray-400 w-1/4">Error Details</th>
-                <th className="px-6 py-4 font-medium text-gray-500 dark:text-gray-400 text-right">Actions</th>
+                {/* SELECT ALL CHECKBOX */}
+                <th className="px-4 py-4 w-12 text-center">
+                  <input 
+                    type="checkbox" 
+                    checked={selectedEmails.length > 0 && selectedEmails.length === selectableRecipients.length}
+                    onChange={toggleSelectAll}
+                    disabled={selectableRecipients.length === 0}
+                    className="accent-[#FFA45C] w-4 h-4 cursor-pointer disabled:opacity-50" 
+                    title="Select All Pending/Failed"
+                  />
+                </th>
+                <th className="px-4 py-4 font-medium text-gray-500 dark:text-gray-400 w-16">Image</th>
+                <th className="px-4 py-4 font-medium text-gray-500 dark:text-gray-400">Name</th>
+                <th className="px-4 py-4 font-medium text-gray-500 dark:text-gray-400">Email</th>
+                <th className="px-4 py-4 font-medium text-gray-500 dark:text-gray-400">Status</th>
+                <th className="px-4 py-4 font-medium text-gray-500 dark:text-gray-400">Check-in</th>
+                <th className="px-4 py-4 font-medium text-gray-500 dark:text-gray-400 w-1/4">Error Details</th>
+                <th className="px-4 py-4 font-medium text-gray-500 dark:text-gray-400 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
               {filteredRecipients.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-6 py-8 text-center text-gray-500 dark:text-gray-400">
+                  <td colSpan={8} className="px-6 py-8 text-center text-gray-500 dark:text-gray-400">
                     No recipients match your filter.
                   </td>
                 </tr>
@@ -347,11 +406,24 @@ export default function CampaignDetails() {
                   const isPending = r.status === 'Pending' || !r.status;
                   const isFailed = r.status === 'Failed';
                   const isSent = r.status === 'Sent' || r.status === 'Delivered';
+                  const isSelectable = isPending || isFailed;
+                  const isSelected = selectedEmails.includes(email);
                   
                   return (
-                    <tr key={index} className="hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors">
+                    <tr key={index} className={`transition-colors ${isSelected ? 'bg-orange-50 dark:bg-orange-900/20' : 'hover:bg-gray-50 dark:hover:bg-gray-700/50'}`}>
                       
-                      <td className="px-6 py-4">
+                      {/* ROW CHECKBOX */}
+                      <td className="px-4 py-4 text-center">
+                        <input 
+                          type="checkbox" 
+                          checked={isSelected}
+                          onChange={() => toggleSelect(email)}
+                          disabled={!isSelectable}
+                          className="accent-[#FFA45C] w-4 h-4 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed" 
+                        />
+                      </td>
+
+                      <td className="px-4 py-4">
                         {recipientImage ? (
                           <a href={recipientImage} target="_blank" rel="noopener noreferrer" title="View Image">
                             <div className="w-10 h-10 rounded-md overflow-hidden border border-gray-200 dark:border-gray-700 bg-gray-100 dark:bg-gray-800 flex items-center justify-center">
@@ -368,10 +440,10 @@ export default function CampaignDetails() {
                         )}
                       </td>
 
-                      <td className="px-6 py-4 font-medium text-gray-900 dark:text-white">{name}</td>
-                      <td className="px-6 py-4 text-gray-600 dark:text-gray-300">{email}</td>
+                      <td className="px-4 py-4 font-medium text-gray-900 dark:text-white">{name}</td>
+                      <td className="px-4 py-4 text-gray-600 dark:text-gray-300">{email}</td>
                       
-                      <td className="px-6 py-4">
+                      <td className="px-4 py-4">
                         <span className={`px-2 py-1 rounded-md text-xs font-semibold ${
                           isSent ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400' :
                           isFailed ? 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400' : 
@@ -381,7 +453,7 @@ export default function CampaignDetails() {
                         </span>
                       </td>
                       
-                      <td className="px-6 py-4">
+                      <td className="px-4 py-4">
                         {r.checkedIn ? (
                           <div className="flex items-center gap-2">
                             <span className="bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400 px-2 py-1 rounded-md text-xs font-semibold">
@@ -400,7 +472,7 @@ export default function CampaignDetails() {
                         )}
                       </td>
                       
-                      <td className="px-6 py-4 text-sm text-red-500 dark:text-red-400">
+                      <td className="px-4 py-4 text-sm text-red-500 dark:text-red-400">
                         {r.error ? (
                           <div className="flex items-start gap-1">
                             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -413,8 +485,8 @@ export default function CampaignDetails() {
                         )}
                       </td>
 
-                      <td className="px-6 py-4 text-right">
-                        {(isPending || isFailed) && (
+                      <td className="px-4 py-4 text-right">
+                        {isSelectable && (
                           <div className="flex items-center justify-end gap-2">
                             <button 
                               onClick={() => handleRetry(email)}
@@ -447,6 +519,41 @@ export default function CampaignDetails() {
           </table>
         </div>
       </div>
+
+      {/* --- FLOATING BULK ACTION BAR --- */}
+      {selectedEmails.length > 0 && (
+        <div className="fixed bottom-8 left-1/2 -translate-x-1/2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 shadow-2xl rounded-xl px-4 py-3 flex items-center gap-3 md:gap-4 z-50 animate-in slide-in-from-bottom-4 duration-200 w-[90%] md:w-auto overflow-x-auto">
+          <span className="text-sm font-semibold text-gray-700 dark:text-gray-300 whitespace-nowrap">
+            {selectedEmails.length} Selected
+          </span>
+          <div className="w-px h-6 bg-gray-300 dark:bg-gray-600"></div>
+          
+          <button 
+            onClick={handleBulkQueue}
+            disabled={isBulkProcessing}
+            className="text-sm font-semibold text-gray-700 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+          >
+            {isBulkProcessing ? <Loader2 className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />}
+            Queue Selected
+          </button>
+
+          <button 
+            onClick={handleBulkSendNow}
+            disabled={isBulkProcessing}
+            className="text-sm font-bold text-[#2b1500] bg-[#FFA45C] hover:bg-orange-400 px-3 py-1.5 rounded-lg flex items-center gap-1.5 whitespace-nowrap shadow-sm disabled:opacity-50"
+          >
+            {isBulkProcessing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+            Send Selected Now
+          </button>
+
+          <button 
+            onClick={() => setSelectedEmails([])} 
+            className="ml-auto md:ml-4 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 flex items-center justify-center w-6 h-6 rounded-full hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {isAddModalOpen && campaign && (
         <AddRecipientsModal 
