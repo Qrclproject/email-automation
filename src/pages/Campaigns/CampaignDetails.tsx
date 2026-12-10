@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { 
   ArrowLeft, Download, Search, Loader2, AlertCircle, 
-  RefreshCw, UserPlus, RotateCcw, Image as ImageIcon, FileArchive, Send 
+  RefreshCw, UserPlus, RotateCcw, Image as ImageIcon, FileArchive, Send, Filter 
 } from 'lucide-react';
 import { api } from '../../services/api';
 import AddRecipientsModal from '../../components/campaign/AddRecipientsModal';
@@ -13,11 +13,12 @@ export default function CampaignDetails() {
   const { id } = useParams();
   const navigate = useNavigate();
   const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState('All'); // <-- ADDED FILTER STATE
   const [campaign, setCampaign] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [retryingEmail, setRetryingEmail] = useState<string | null>(null);
-  const [sendingEmail, setSendingEmail] = useState<string | null>(null); // <-- ADDED
+  const [sendingEmail, setSendingEmail] = useState<string | null>(null);
   const [isDownloadingZip, setIsDownloadingZip] = useState(false);
 
   const fetchCampaign = async () => {
@@ -64,7 +65,6 @@ export default function CampaignDetails() {
     }
   };
 
-  // --- ADDED: Send Now Handler ---
   const handleSendNow = async (email: string) => {
     setSendingEmail(email);
     try {
@@ -111,22 +111,38 @@ export default function CampaignDetails() {
     return null;
   };
 
+  // --- UPDATED FILTER LOGIC ---
   const filteredRecipients = recipients.filter((r: any) => {
     const name = String(getRecipientName(r.data)).toLowerCase();
     const email = String(r.data?.email || r.data?.['Email Address'] || r.data?.['Email'] || '').toLowerCase();
-    return name.includes(searchTerm.toLowerCase()) || email.includes(searchTerm.toLowerCase());
+    const matchesSearch = name.includes(searchTerm.toLowerCase()) || email.includes(searchTerm.toLowerCase());
+
+    if (!matchesSearch) return false;
+
+    const isSent = r.status === 'Sent' || r.status === 'Delivered';
+    const isFailed = r.status === 'Failed';
+    const isPending = r.status === 'Pending' || !r.status;
+
+    if (statusFilter === 'Sent') return isSent;
+    if (statusFilter === 'Failed') return isFailed;
+    if (statusFilter === 'Pending') return isPending;
+    if (statusFilter === 'Checked In') return r.checkedIn === true;
+    if (statusFilter === 'Not Checked In') return r.checkedIn !== true;
+
+    return true; // 'All'
   });
 
   const totalCount = recipients.length;
   const sentCount = campaign.sentCount || 0;
   const failedCount = campaign.failedCount || 0;
   const pendingCount = totalCount - sentCount - failedCount;
-  const hasImages = recipients.some((r: any) => !!getRecipientImage(r));
+  const hasImages = filteredRecipients.some((r: any) => !!getRecipientImage(r)); // Only show ZIP button if filtered list has images
 
+  // --- UPDATED EXPORT (Uses filteredRecipients) ---
   const handleExport = () => {
     const headers = ['Name', 'Email', 'Status', 'Checked In', 'Check-in Time', 'Error', 'Sent At', 'Image URL'];
     
-    const csvData = recipients.map((r: any) => {
+    const csvData = filteredRecipients.map((r: any) => {
       const name = getRecipientName(r.data);
       const email = r.data?.email || r.data?.['Email Address'] || r.data?.['Email'] || 'N/A';
       const time = r.sentAt ? new Date(r.sentAt).toLocaleString() : '-';
@@ -142,15 +158,16 @@ export default function CampaignDetails() {
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
-    link.download = `campaign_${campaign.name}_results.csv`;
+    link.download = `campaign_${campaign.name}_filtered_results.csv`;
     link.click();
   };
 
+  // --- UPDATED DOWNLOAD IMAGES (Uses filteredRecipients) ---
   const handleDownloadImages = async () => {
-    const recipientsWithImages = recipients.filter((r: any) => !!getRecipientImage(r));
+    const recipientsWithImages = filteredRecipients.filter((r: any) => !!getRecipientImage(r));
     
     if (recipientsWithImages.length === 0) {
-      return alert("No images found for this campaign.");
+      return alert("No images found in the current filtered view.");
     }
 
     setIsDownloadingZip(true);
@@ -179,7 +196,7 @@ export default function CampaignDetails() {
       await Promise.all(promises);
       
       const content = await zip.generateAsync({ type: 'blob' });
-      saveAs(content, `${campaign.name.replace(/[^a-z0-9]/gi, '_')}_Images.zip`);
+      saveAs(content, `${campaign.name.replace(/[^a-z0-9]/gi, '_')}_Filtered_Images.zip`);
     } catch (err) {
       console.error("ZIP generation failed:", err);
       alert("Failed to generate ZIP file. See console for details.");
@@ -233,7 +250,7 @@ export default function CampaignDetails() {
               className="px-4 py-2 border border-purple-300 bg-purple-50 text-purple-700 rounded-lg text-sm font-medium hover:bg-purple-100 flex items-center gap-2 disabled:opacity-50 transition-colors"
             >
               {isDownloadingZip ? <Loader2 className="w-4 h-4 animate-spin"/> : <FileArchive className="w-4 h-4"/>} 
-              {isDownloadingZip ? 'Zipping Images...' : 'Download Images (ZIP)'}
+              {isDownloadingZip ? 'Zipping...' : 'Download Images (ZIP)'}
             </button>
           )}
 
@@ -265,17 +282,39 @@ export default function CampaignDetails() {
         </div>
       </div>
 
+      {/* --- UPDATED HEADER WITH FILTER & SEARCH --- */}
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-4 gap-4">
         <h2 className="text-lg font-bold text-gray-900 dark:text-white">Recipient Log & Check-in</h2>
-        <div className="relative w-full md:w-72">
-          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
-          <input 
-            type="text" 
-            placeholder="Search by name or email..." 
-            value={searchTerm} 
-            onChange={(e) => setSearchTerm(e.target.value)} 
-            className="w-full bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 pl-9 pr-4 py-2 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#FFA45C] text-gray-900 dark:text-white transition-colors" 
-          />
+        
+        <div className="flex flex-col sm:flex-row w-full md:w-auto items-center gap-3">
+          {/* Status Filter Dropdown */}
+          <div className="relative w-full sm:w-40">
+            <Filter className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="w-full bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 pl-9 pr-8 py-2 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#FFA45C] text-gray-900 dark:text-white transition-colors appearance-none"
+            >
+              <option value="All">All Statuses</option>
+              <option value="Sent">Sent</option>
+              <option value="Pending">Pending</option>
+              <option value="Failed">Failed</option>
+              <option value="Checked In">Checked In</option>
+              <option value="Not Checked In">Not Checked In</option>
+            </select>
+          </div>
+
+          {/* Search Bar */}
+          <div className="relative w-full sm:w-64">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+            <input 
+              type="text" 
+              placeholder="Search name or email..." 
+              value={searchTerm} 
+              onChange={(e) => setSearchTerm(e.target.value)} 
+              className="w-full bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 pl-9 pr-4 py-2 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-[#FFA45C] text-gray-900 dark:text-white transition-colors" 
+            />
+          </div>
         </div>
       </div>
 
@@ -297,7 +336,7 @@ export default function CampaignDetails() {
               {filteredRecipients.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-6 py-8 text-center text-gray-500 dark:text-gray-400">
-                    No recipients found.
+                    No recipients match your filter.
                   </td>
                 </tr>
               ) : (
