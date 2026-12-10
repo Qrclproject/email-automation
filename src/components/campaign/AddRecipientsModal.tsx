@@ -1,8 +1,9 @@
-import { useState, useRef } from 'react';
-import { UploadCloud, X, Send, ChevronRight, ChevronLeft, Trash2, PlusCircle, PlusSquare, ArrowRight } from 'lucide-react';
+import { useState, useRef, useEffect } from 'react';
+import { UploadCloud, X, Send, ChevronRight, ChevronLeft, Trash2, PlusCircle, PlusSquare, ArrowRight, User } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { api } from '../../services/api';
 import GmailPreview from '../preview/GmailPreview';
+import { useAccountStore } from '../../store/useAccountStore'; // <-- IMPORTED
 
 export default function AddRecipientsModal({ 
   campaign, 
@@ -13,11 +14,15 @@ export default function AddRecipientsModal({
   onClose: () => void; 
   onSuccess: () => void;
 }) {
+  const { accounts, fetchAccounts } = useAccountStore(); // <-- GET ACCOUNTS
   const [data, setData] = useState<Record<string, string>[]>([]);
   const [columns, setColumns] = useState<string[]>([]);
   const [fileName, setFileName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Sender Account State
+  const [selectedSender, setSelectedSender] = useState(campaign.senderAccount || '');
 
   // Spreadsheet Editor States
   const [showAddCol, setShowAddCol] = useState(false);
@@ -30,6 +35,13 @@ export default function AddRecipientsModal({
   // Sending Progress States
   const [launchProgress, setLaunchProgress] = useState(0);
   const [sentCount, setSentCount] = useState(0);
+
+  useEffect(() => {
+    // Fetch accounts if they aren't loaded yet
+    if (accounts.length === 0) {
+      fetchAccounts();
+    }
+  }, [accounts.length, fetchAccounts]);
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -119,7 +131,13 @@ export default function AddRecipientsModal({
   // -----------------------------
 
   const handleLaunch = async () => {
+    if (!selectedSender) {
+      setError("Please select a sender account.");
+      return;
+    }
+
     setStep('sending');
+    setError(null);
     
     const currentProcessed = (campaign.sentCount || 0) + (campaign.failedCount || 0);
     setSentCount(0);
@@ -131,7 +149,11 @@ export default function AddRecipientsModal({
         status: 'Pending',
       }));
 
-      await api.post(`/campaigns/${campaign._id}/recipients`, { recipients });
+      // Pass the selectedSender to the backend
+      await api.post(`/campaigns/${campaign._id}/recipients`, { 
+        recipients, 
+        senderAccount: selectedSender 
+      });
 
       const interval = setInterval(async () => {
         try {
@@ -159,7 +181,7 @@ export default function AddRecipientsModal({
     } catch (err: any) {
       console.error(err);
       setError(err.response?.data?.message || 'Failed to add recipients.');
-      setStep('upload');
+      setStep('preview'); // Return to preview on error
     }
   };
 
@@ -183,7 +205,7 @@ export default function AddRecipientsModal({
             </h2>
             <p className="text-sm text-gray-500 dark:text-gray-400">
               {step === 'upload' ? 'Upload a new sheet to append to this campaign. You can edit the data below.' : 
-               step === 'preview' ? 'Review the first row of your new data using the existing campaign design.' : 
+               step === 'preview' ? 'Review the data and select your sending account.' : 
                'Please keep this window open while we send the emails.'}
             </p>
           </div>
@@ -329,14 +351,33 @@ export default function AddRecipientsModal({
             </>
           )}
 
-          {/* STEP 2: PREVIEW */}
+          {/* STEP 2: PREVIEW & SENDER SELECTION */}
           {step === 'preview' && (
             <div className="w-full">
+              {/* SENDER ACCOUNT DROPDOWN */}
+              <div className="mb-6 bg-gray-50 dark:bg-gray-900/50 p-4 rounded-xl border border-gray-200 dark:border-gray-700">
+                <label className="flex items-center gap-2 text-sm font-bold text-gray-900 dark:text-white mb-2">
+                  <User className="w-4 h-4 text-[#FFA45C]" /> Send From Account
+                </label>
+                <select
+                  value={selectedSender}
+                  onChange={(e) => setSelectedSender(e.target.value)}
+                  className="w-full max-w-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white rounded-lg p-2.5 text-sm focus:ring-2 focus:ring-[#FFA45C] outline-none"
+                >
+                  {accounts.map(acc => (
+                    <option key={acc.email} value={acc.email}>{acc.email}</option>
+                  ))}
+                </select>
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">
+                  By default, this uses the original campaign account. If you change this, the quota will be deducted from the new account.
+                </p>
+              </div>
+
               <GmailPreview 
                 subject={campaign.subject}
                 recipientName={mappedName}
                 recipientEmail={mappedEmail}
-                senderEmail={campaign.senderAccount}
+                senderEmail={selectedSender} // <-- Show selected sender in preview
                 emailBody={campaign.emailBody} 
                 mappedTicket={mappedTicket}
                 qrData={mappedQr}
