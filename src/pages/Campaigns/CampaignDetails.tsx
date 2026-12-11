@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { 
   ArrowLeft, Download, Search, Loader2, AlertCircle, 
-  RefreshCw, UserPlus, RotateCcw, Image as ImageIcon, FileArchive, Send, Filter, X 
+  RefreshCw, UserPlus, RotateCcw, Image as ImageIcon, FileArchive, Send, Filter, X, Terminal 
 } from 'lucide-react';
 import { api } from '../../services/api';
 import AddRecipientsModal from '../../components/campaign/AddRecipientsModal';
@@ -24,6 +24,9 @@ export default function CampaignDetails() {
   // Bulk Selection States
   const [selectedEmails, setSelectedEmails] = useState<string[]>([]);
   const [isBulkProcessing, setIsBulkProcessing] = useState(false);
+
+  // --- DEBUGGING STATE ---
+  const [debugLog, setDebugLog] = useState<string | null>(null);
 
   const fetchCampaign = async () => {
     try {
@@ -48,7 +51,6 @@ export default function CampaignDetails() {
     return () => clearInterval(interval);
   }, [id, campaign?.status, isAddModalOpen, retryingEmail, sendingEmail, isBulkProcessing]);
 
-  // Clear selection when filter/search changes
   useEffect(() => {
     setSelectedEmails([]);
   }, [searchTerm, statusFilter]);
@@ -73,13 +75,30 @@ export default function CampaignDetails() {
     }
   };
 
+  // --- UPDATED: Send Now Handler with Debugging ---
   const handleSendNow = async (email: string) => {
     setSendingEmail(email);
+    setDebugLog(`[${new Date().toLocaleTimeString()}] Initiating manual send for: ${email}\n\n[Request] POST /campaigns/${id}/send-manual\n[Payload] ${JSON.stringify({ email }, null, 2)}\n\nWaiting for worker to process... (This might take a few seconds)`);
+
     try {
-      const res = await api.post(`/campaigns/${id}/send-manual`, { email });
-      if (res.data.campaign) setCampaign(res.data.campaign);
+      // Added a timeout so the frontend doesn't hang forever if the backend worker hangs
+      const res = await api.post(`/campaigns/${id}/send-manual`, { email }, { timeout: 60000 });
+      
+      setDebugLog(prev => `${prev}\n\n✅ [${new Date().toLocaleTimeString()}] Success!\n[Response] ${JSON.stringify(res.data, null, 2)}`);
+      
+      if (res.data.campaign) {
+        setCampaign(res.data.campaign);
+      }
     } catch (err: any) {
-      alert(err.response?.data?.message || 'Failed to send email');
+      console.error("Send Now Error:", err);
+      
+      const errorMsg = err.response?.data?.message || err.message || 'Unknown error';
+      const status = err.response?.status || 'Network Error';
+      const fullError = JSON.stringify(err.response?.data || err, null, 2);
+
+      setDebugLog(prev => `${prev}\n\n❌ [${new Date().toLocaleTimeString()}] Failed!\n[Status] ${status}\n[Message] ${errorMsg}\n\n[Full Error Details]\n${fullError}`);
+      
+      // Refresh to show the failed status in the table
       fetchCampaign();
     } finally {
       setSendingEmail(null);
@@ -90,12 +109,18 @@ export default function CampaignDetails() {
   const handleBulkSendNow = async () => {
     if (selectedEmails.length === 0) return;
     setIsBulkProcessing(true);
+    setDebugLog(`[${new Date().toLocaleTimeString()}] Initiating BULK manual send for ${selectedEmails.length} emails...`);
+    
     try {
-      await api.post(`/campaigns/${id}/bulk-send-manual`, { emails: selectedEmails });
-      setSelectedEmails([]); // Clear selection
-      fetchCampaign(); // Refresh data
+      const res = await api.post(`/campaigns/${id}/bulk-send-manual`, { emails: selectedEmails }, { timeout: 60000 });
+      setDebugLog(prev => `${prev}\n\n✅ [${new Date().toLocaleTimeString()}] Success!\n[Response] ${JSON.stringify(res.data, null, 2)}`);
+      
+      setSelectedEmails([]); 
+      fetchCampaign(); 
     } catch (err: any) {
-      alert(err.response?.data?.message || 'Failed to send bulk emails');
+      const errorMsg = err.response?.data?.message || err.message || 'Unknown error';
+      setDebugLog(prev => `${prev}\n\n❌ [${new Date().toLocaleTimeString()}] Failed!\n[Message] ${errorMsg}`);
+      alert(errorMsg);
     } finally {
       setIsBulkProcessing(false);
     }
@@ -172,8 +197,6 @@ export default function CampaignDetails() {
   const pendingCount = recipients.filter((r: any) => r.status === 'Pending' || !r.status).length;
   const hasImages = filteredRecipients.some((r: any) => !!getRecipientImage(r));
 
-  // --- BULK SELECTION HELPERS ---
-  // Only allow selecting Pending or Failed items
   const selectableRecipients = filteredRecipients.filter((r: any) => r.status === 'Pending' || r.status === 'Failed' || !r.status);
   
   const toggleSelectAll = () => {
@@ -189,7 +212,8 @@ export default function CampaignDetails() {
       prev.includes(email) ? prev.filter(e => e !== email) : [...prev, email]
     );
   };
-  // -------------------------------
+
+  // ... (Keep handleExport and handleDownloadImages exactly as they are) ...
 
   const handleExport = () => {
     const headers = ['Name', 'Email', 'Status', 'Checked In', 'Check-in Time', 'Error', 'Sent At', 'Image URL'];
@@ -216,10 +240,7 @@ export default function CampaignDetails() {
 
   const handleDownloadImages = async () => {
     const recipientsWithImages = filteredRecipients.filter((r: any) => !!getRecipientImage(r));
-    
-    if (recipientsWithImages.length === 0) {
-      return alert("No images found in the current filtered view.");
-    }
+    if (recipientsWithImages.length === 0) return alert("No images found in the current filtered view.");
 
     setIsDownloadingZip(true);
     const zip = new JSZip();
@@ -257,7 +278,8 @@ export default function CampaignDetails() {
   };
 
   return (
-    <div className="max-w-7xl mx-auto pb-24 relative"> {/* Added pb-24 for floating bar spacing */}
+    <div className="max-w-7xl mx-auto pb-24 relative">
+      {/* ... (Keep header and stats exactly as they are) ... */}
       <button onClick={() => navigate('/campaigns')} className="flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white mb-6 transition-colors">
         <ArrowLeft className="w-4 h-4" /> Back to Campaigns
       </button>
@@ -371,7 +393,6 @@ export default function CampaignDetails() {
           <table className="w-full text-left text-sm min-w-[1100px]">
             <thead className="bg-gray-50 dark:bg-gray-900/50 border-b border-gray-200 dark:border-gray-700">
               <tr>
-                {/* SELECT ALL CHECKBOX */}
                 <th className="px-4 py-4 w-12 text-center">
                   <input 
                     type="checkbox" 
@@ -412,7 +433,6 @@ export default function CampaignDetails() {
                   return (
                     <tr key={index} className={`transition-colors ${isSelected ? 'bg-orange-50 dark:bg-orange-900/20' : 'hover:bg-gray-50 dark:hover:bg-gray-700/50'}`}>
                       
-                      {/* ROW CHECKBOX */}
                       <td className="px-4 py-4 text-center">
                         <input 
                           type="checkbox" 
@@ -522,7 +542,7 @@ export default function CampaignDetails() {
 
       {/* --- FLOATING BULK ACTION BAR --- */}
       {selectedEmails.length > 0 && (
-        <div className="fixed bottom-8 left-1/2 -translate-x-1/2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 shadow-2xl rounded-xl px-4 py-3 flex items-center gap-3 md:gap-4 z-50 animate-in slide-in-from-bottom-4 duration-200 w-[90%] md:w-auto overflow-x-auto">
+        <div className="fixed bottom-24 md:bottom-8 left-1/2 -translate-x-1/2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 shadow-2xl rounded-xl px-4 py-3 flex items-center gap-3 md:gap-4 z-40 animate-in slide-in-from-bottom-4 duration-200 w-[90%] md:w-auto overflow-x-auto">
           <span className="text-sm font-semibold text-gray-700 dark:text-gray-300 whitespace-nowrap">
             {selectedEmails.length} Selected
           </span>
@@ -552,6 +572,25 @@ export default function CampaignDetails() {
           >
             <X className="w-4 h-4" />
           </button>
+        </div>
+      )}
+
+      {/* --- FLOATING DEBUG TERMINAL --- */}
+      {debugLog && (
+        <div className="fixed bottom-0 left-0 right-0 z-50 p-4 bg-gray-900 border-t border-gray-700 text-gray-200 shadow-2xl">
+          <div className="max-w-7xl mx-auto flex flex-col">
+            <div className="flex justify-between items-center mb-2 border-b border-gray-700 pb-2">
+              <div className="flex items-center gap-2 text-sm font-bold text-orange-400">
+                <Terminal className="w-4 h-4" /> Frontend Debug Log
+              </div>
+              <button onClick={() => setDebugLog(null)} className="p-1 hover:bg-gray-800 rounded text-gray-400 hover:text-white transition-colors">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <pre className="text-xs font-mono whitespace-pre-wrap max-h-48 overflow-y-auto leading-relaxed">
+              {debugLog}
+            </pre>
+          </div>
         </div>
       )}
 
